@@ -374,7 +374,7 @@ def _json_type(action: argparse.Action) -> Dict[str, Any]:
         return {"type": "integer"}
     if action.type is float:
         return {"type": "number"}
-    return {"type": "string"}
+    return {"type": getattr(action, "contract_type", "string")}
 
 
 def input_schema(parser: argparse.ArgumentParser) -> Dict[str, Any]:

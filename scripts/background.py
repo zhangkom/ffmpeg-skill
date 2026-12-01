@@ -16,13 +16,14 @@ Examples:
 import argparse
 import math
 import sys
+from fractions import Fraction
 
 from _common.alpha import add_alpha_args, check_alpha_args, finish_chain, report as alpha_report, video_line
 from _common.emit import note
 from _common import STATE,  add_common, apply_common, die, draws_chroma, emit, ffmpeg_base, info, probe, rgb_chain_to_bt709, run, validate_color, video_args, X264_PRESETS, time_arg, fmt_secs
 
 
-def gradient_source(w: int, h: int, fps: float, c0: str, c1: str, angle: float) -> str:
+def gradient_source(w: int, h: int, rate: Fraction, c0: str, c1: str, angle: float) -> str:
     """The `gradients` source for a `w`x`h` gradient at `angle` degrees (0 = left to right, 90 =
     top to bottom) that runs from the frame's first corner along that direction to its last: c0
     on the corner the direction starts from, c1 on the one opposite.
@@ -47,7 +48,7 @@ def gradient_source(w: int, h: int, fps: float, c0: str, c1: str, angle: float) 
     # violating the bit_exact/deterministic contract _contract.py declares for this tool.
     # speed's own valid range bottoms out at 1e-05 (0 is refused), so that's the closest to
     # motionless the filter allows.
-    return (f"gradients=size={side}x{side}:rate={fps:g}:c0={c0}:c1={c1}:x0={x0}:y0={y0}:x1={x1}:y1={y1}"
+    return (f"gradients=size={side}x{side}:rate={rate}:c0={c0}:c1={c1}:x0={x0}:y0={y0}:x1={x1}:y1={y1}"
             f":seed=0:speed=1e-05,crop={w}:{h}:{(side - w) // 2}:{(side - h) // 2}")
 
 
@@ -57,7 +58,8 @@ def main() -> int:
     ap.add_argument("--duration", required=True, help="clip duration (seconds or mm:ss)")
     ap.add_argument("--width", type=int, required=True, help="output width in px (must be even); a size or resolution WxH is --width W --height H")
     ap.add_argument("--height", type=int, required=True, help="output height in px (must be even)")
-    ap.add_argument("--fps", type=float, default=30.0, help="output frame rate (default 30)")
+    fps_arg = ap.add_argument("--fps", default=30.0, help="output frame rate, e.g. 30 or 30000/1001 (default 30)")
+    fps_arg.contract_type = "number"  # Keep the shared MCP frame-rate type.
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--color", default="black", help="solid background colour, e.g. black, 0x101010 (default black)")
     src.add_argument("--gradient", help="two colours as C1:C2 for a linear gradient, e.g. 0xff6a00:0x0057ff")
@@ -69,11 +71,16 @@ def main() -> int:
     args = ap.parse_args()
     apply_common(args)
 
-    target = time_arg(args.duration, "--duration", args.fps)
+    try:
+        fps = str(args.fps)
+        rate = Fraction(fps) if "/" in fps else Fraction(float(fps)).limit_denominator(1_000_000)
+    except (ValueError, OverflowError, ZeroDivisionError):
+        die("--fps needs a positive number or fraction such as 30000/1001")
+    if rate <= 0 or max(rate.numerator, rate.denominator) > 2**31 - 1:
+        die("--fps must be positive and fit in an FFmpeg frame rate")
+    target = time_arg(args.duration, "--duration", float(rate))
     if target <= 0:
         die("--duration must be > 0")
-    if args.fps <= 0:
-        die("--fps must be > 0")
     if args.width <= 0 or args.height <= 0:
         die(f"--width/--height must be > 0, got width={args.width} height={args.height}")
     if args.width % 2 or args.height % 2:
@@ -85,7 +92,7 @@ def main() -> int:
         # premultiplied colour agree on), in the alpha line's own pixel format
         if args.gradient or args.color != ap.get_default("color"):
             die("--transparent writes a canvas with nothing on it: --color/--gradient do not apply", kind="input")
-        src_filter = (f"color=c=black@0:size={args.width}x{args.height}:rate={args.fps:g},format=rgba,"
+        src_filter = (f"color=c=black@0:size={args.width}x{args.height}:rate={rate},format=rgba,"
                       + finish_chain(alpha_codec, args.alpha_mode))
         colours = []
     elif args.gradient:
@@ -95,11 +102,11 @@ def main() -> int:
             die(f"--gradient needs two colours as C1:C2, got '{args.gradient}'")
         validate_color(c0, "--gradient")
         validate_color(c1, "--gradient")
-        src_filter = gradient_source(args.width, args.height, args.fps, c0, c1, args.angle)
+        src_filter = gradient_source(args.width, args.height, rate, c0, c1, args.angle)
         colours = [c0, c1]
     else:
         validate_color(args.color, "--color")
-        src_filter = f"color=c={args.color}:size={args.width}x{args.height}:rate={args.fps:g}"
+        src_filter = f"color=c={args.color}:size={args.width}x{args.height}:rate={rate}"
         colours = [args.color]
     if colours and draws_chroma(colours, None):
         # the colours are made in RGB and converted to the BT.709 the output is tagged with: left to
@@ -109,12 +116,9 @@ def main() -> int:
 
     output = args.output
     cmd = ffmpeg_base() + ["-f", "lavfi", "-i", src_filter, "-t", f"{target:.3f}"]
-    if alpha_codec:
-        cmd += video_line(alpha_codec)
-        if STATE.hw:
-            note(f"--hw: --alpha-codec {alpha_codec} stays on the CPU (no VideoToolbox encoder writes it with its alpha)")
-    else:
-        cmd += video_args(None, args.crf, args.preset)
+    cmd += video_line(alpha_codec) if alpha_codec else video_args(None, args.crf, args.preset)
+    if alpha_codec and STATE.hw:
+        note(f"--hw: --alpha-codec {alpha_codec} stays on the CPU (no VideoToolbox encoder writes it with its alpha)")
     cmd += ["-an", output]
     run(cmd)
 
@@ -125,7 +129,7 @@ def main() -> int:
     if alpha_codec:
         # read back: the written alpha must be 0 in every frame (expected: a canvas of the same
         # frame count, all transparent)
-        frames = result["video"].get("nb_frames") or round(target * args.fps)
+        frames = v.get("nb_frames") or round(target * rate)
         clear = None if STATE.dry_run else {"mean": 0.0, "min": 0.0, "frames": int(frames), "per_frame": [0.0] * int(frames)}
         alpha_report(args, alpha_codec, clear, output, extra, composite=False, provenance="specification")
     emit(output, **extra)

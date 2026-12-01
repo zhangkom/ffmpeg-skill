@@ -576,13 +576,15 @@ zoomed — it needs `--zoom` (panning uses the extra image area a zoom exposes).
 ### background.py — generate a solid-colour or gradient clip
 ```
 background.py -o OUT --duration T --width W --height H
-              [--color C | --gradient C1:C2 [--angle DEG]]
+              [--fps N|N/D] [--color C | --gradient C1:C2 [--angle DEG]]
 background.py -o OUT.mov --duration T --width W --height H --transparent
-              [--alpha-codec prores4444|qtrle|png|vp9] [--alpha-mode straight|premultiplied]
+              [--fps N|N/D] [--alpha-codec prores4444|qtrle|png|vp9] [--alpha-mode straight|premultiplied]
 ```
 No input file: ffmpeg's own `color`/`gradients` source filters generate the
 clip directly. For a title-card background, a placeholder layer, or a base
 for `overlay.py` to composite onto. `--width`/`--height` must be even.
+Use `--fps 30000/1001` to match a programme at that exact frame rate. The
+written rate is in `probe.video.r_frame_rate` in the `--json` result.
 `--angle DEG` (any value, 0 = left to right, 90 = top to bottom) runs the gradient from the corner
 the direction starts from (C1) to the opposite one (C2).
 `--transparent` writes a canvas with alpha 0 in every pixel in an alpha line:

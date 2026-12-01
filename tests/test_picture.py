@@ -7453,6 +7453,21 @@ class CompositingAuditPictureTests(unittest.TestCase):
                                "stream=codec_name,pix_fmt,color_range,color_space,color_transfer,color_primaries",
                                "-of", "csv=p=0", str(path)], stdout=subprocess.PIPE, text=True).stdout.strip()
 
+    def test_background_preserves_fractional_frame_rates(self):
+        cases = (
+            ("solid.mp4", (), "24000/1001", "24000/1001"),
+            ("gradient.mp4", ("--gradient", "black:white"), "60000/1001", "60000/1001"),
+            ("transparent.mov", ("--transparent",), "30000/1001", "30000/1001"),
+            ("decimal.mov", ("--transparent",), "29.97002997002997", "30000/1001"),
+            ("rounded.mp4", (), "29.97", "2997/100"),
+        )
+        with tempfile.TemporaryDirectory(dir=OUT) as directory:
+            for name, mode, fps, rate in cases:
+                with self.subTest(name=name, fps=fps):
+                    result = script("background.py", "--duration", "0.25", "--width", "64", "--height", "64",
+                                    "--fps", fps, *mode, "--fast", "--json", "-o", Path(directory) / name)
+                    self.assertEqual(json.loads(result.stdout)["probe"]["video"]["r_frame_rate"], rate)
+
     def test_background_gradient_runs_corner_to_corner_at_any_angle(self):
         """A169: --angle outside 0-90 failed as kind ffmpeg (`gradients` refuses a point below -1),
         and inside it the far point lay past the frame, which `gradients` replaces with a seeded
